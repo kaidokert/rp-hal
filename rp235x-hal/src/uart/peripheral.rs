@@ -3,7 +3,7 @@
 //! This module brings together `uart::reader` and `uart::writer` to give a
 //! UartPeripheral object that can both read and write.
 
-use core::{convert::Infallible, fmt};
+use core::{convert::Infallible, fmt, num::NonZeroU32};
 use embedded_hal_0_2::serial as eh0;
 use fugit::HertzU32;
 use nb::Error::{Other, WouldBlock};
@@ -332,6 +332,8 @@ fn configure_baudrate<U: UartDevice>(
     frequency: HertzU32,
 ) -> Result<HertzU32, Error> {
     let (baud_div_int, baud_div_frac) = calculate_baudrate_dividers(wanted_baudrate, frequency)?;
+    let divisor = NonZeroU32::new(64 * u32::from(baud_div_int) + u32::from(baud_div_frac))
+        .ok_or(Error::BadArgument)?;
 
     // First we load the integer part of the divider.
     device.uartibrd().write(|w| unsafe {
@@ -349,9 +351,7 @@ fn configure_baudrate<U: UartDevice>(
     // divisors. We don't want to actually change LCR contents here.
     device.uartlcr_h().modify(|_, w| w);
 
-    Ok(HertzU32::from_raw(
-        (4 * frequency.to_Hz()) / (64 * baud_div_int as u32 + baud_div_frac as u32),
-    ))
+    Ok(HertzU32::from_raw((4 * frequency.to_Hz()) / divisor))
 }
 
 /// Format configuration. Code loosely inspired from the C SDK.
