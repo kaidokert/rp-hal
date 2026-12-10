@@ -630,31 +630,29 @@ impl ClocksManager {
         pll_sys: &PhaseLockedLoop<Locked, PLL_SYS>,
         pll_usb: &PhaseLockedLoop<Locked, PLL_USB>,
     ) -> Result<(), ClockError> {
-        // Configure clocks
+        // Default clocks run at their source rates, so their divider is exactly 1.0.
         // CLK_REF = XOSC (12MHz) / 1 = 12MHz
         self.reference_clock
-            .configure_clock(xosc, xosc.get_freq())?;
+            .apply_config(xosc, ClockConfig::undivided(xosc.get_freq())?);
 
         // CLK SYS = PLL SYS (150MHz) / 1 = 150MHz
-        self.system_clock
-            .configure_clock(pll_sys, pll_sys.get_freq())?;
+        let sys = ClockConfig::undivided(pll_sys.get_freq())?;
+        self.system_clock.apply_config(pll_sys, sys);
 
         // CLK USB = PLL USB (48MHz) / 1 = 48MHz
-        self.usb_clock
-            .configure_clock(pll_usb, pll_usb.get_freq())?;
+        let usb = ClockConfig::undivided(pll_usb.get_freq())?;
+        self.usb_clock.apply_config(pll_usb, usb);
 
         // CLK ADC = PLL USB (48MHZ) / 1 = 48MHz
-        self.adc_clock
-            .configure_clock(pll_usb, pll_usb.get_freq())?;
+        self.adc_clock.apply_config(pll_usb, usb);
 
         // CLK HSTX = PLL SYS (150MHz) / 1 = 150MHz
-        self.hstx_clock
-            .configure_clock(pll_sys, pll_sys.get_freq())?;
+        self.hstx_clock.apply_config(pll_sys, sys);
 
         // CLK PERI = clk_sys. Used as reference clock for Peripherals. No dividers so just select and enable
         // Normally choose clk_sys or clk_usb
-        self.peripheral_clock
-            .configure_clock(&self.system_clock, self.system_clock.freq())
+        self.peripheral_clock.apply_config(&self.system_clock, sys);
+        Ok(())
     }
 
     /// Configure the clocks staying ON during deep-sleep.
@@ -741,6 +739,32 @@ pub fn init_clocks_and_plls(
     Ok(clocks)
 }
 
+#[derive(Clone, Copy)]
+struct ClockConfig {
+    divider: NonZeroU32,
+    frequency: HertzU32,
+}
+
+impl ClockConfig {
+    fn undivided(frequency: HertzU32) -> Result<Self, ClockError> {
+        const UNIT_DIVIDER: NonZeroU32 = NonZeroU32::new(1 << 16).unwrap();
+        NonZeroU32::new(frequency.to_Hz()).ok_or(ClockError::FrequencyTooLow)?;
+        Ok(Self {
+            divider: UNIT_DIVIDER,
+            frequency,
+        })
+    }
+
+    fn divided(source: HertzU32, requested: HertzU32) -> Result<Self, ClockError> {
+        let divider = clock_divider(source.to_Hz(), requested.to_Hz())?;
+        let frequency = fractional_div(source.to_Hz(), divider)
+            .ok_or(ClockError::FrequencyTooHigh)?
+            .get()
+            .Hz();
+        Ok(Self { divider, frequency })
+    }
+}
+
 // Calculates (numerator<<16)/denominator.
 fn fractional_div(numerator: u32, denominator: NonZeroU32) -> Option<NonZeroU32> {
     let numerator: u64 = u64::from(numerator) * 65536;
@@ -761,24 +785,52 @@ fn clock_divider(source_hz: u32, requested_hz: u32) -> Result<NonZeroU32, ClockE
 
 #[cfg(test)]
 mod tests {
-    use super::{clock_divider, fractional_div, ClockError};
-    use core::num::NonZeroU32;
+    use super::{ClockConfig, ClockError};
+    use fugit::RateExtU32;
 
     #[test]
-    fn zero_requested_frequency_is_rejected() {
+    fn undivided_config_matches_equal_requested_rate() {
+        for frequency in [1, 12_000_000, 48_000_000, 150_000_000, u32::MAX] {
+            let frequency = frequency.Hz();
+            let undivided = ClockConfig::undivided(frequency).unwrap();
+            let divided = ClockConfig::divided(frequency, frequency).unwrap();
+            assert_eq!(undivided.divider, divided.divider);
+            assert_eq!(undivided.divider.get(), 1 << 16);
+            assert_eq!(undivided.frequency, frequency);
+            assert_eq!(undivided.frequency, divided.frequency);
+        }
         assert_eq!(
-            clock_divider(120_000_000, 0),
-            Err(ClockError::FrequencyTooLow)
+            ClockConfig::undivided(0.Hz()).err(),
+            Some(ClockError::FrequencyTooLow)
         );
     }
 
     #[test]
-    fn fractional_divider_round_trips_common_clock_rate() {
-        let divider = clock_divider(120_000_000, 48_000_000).unwrap();
-        assert_eq!(divider.get(), 163_840);
+    fn requested_rate_uses_the_programmed_fractional_divider() {
+        let exact = ClockConfig::divided(120.MHz(), 48.MHz()).unwrap();
+        assert_eq!(exact.divider.get(), 163_840);
+        assert_eq!(exact.frequency.to_Hz(), 48_000_000);
+
+        let rounded = ClockConfig::divided(120.MHz(), 49_000_001.Hz()).unwrap();
+        assert_eq!(rounded.divider.get(), 160_496);
+        assert_eq!(rounded.frequency.to_Hz(), 49_000_099);
+    }
+
+    #[test]
+    fn requested_rate_rejects_zero_overflow_and_increase() {
         assert_eq!(
-            fractional_div(120_000_000, divider),
-            NonZeroU32::new(48_000_000)
+            ClockConfig::divided(120.MHz(), 0.Hz()).err(),
+            Some(ClockError::FrequencyTooLow)
+        );
+        assert_eq!(
+            ClockConfig::divided(65_536.Hz(), 1.Hz()).err(),
+            Some(ClockError::FrequencyTooLow)
+        );
+        let largest_integer = ClockConfig::divided(65_535.Hz(), 1.Hz()).unwrap();
+        assert_eq!(largest_integer.divider.get(), 0xffff_0000);
+        assert_eq!(
+            ClockConfig::divided(48.MHz(), 120.MHz()).err(),
+            Some(ClockError::CantIncreaseFreq)
         );
     }
 }
