@@ -181,15 +181,21 @@ macro_rules! clock {
 
                 #[doc = "Configure `" $name "`"]
                 fn configure_clock<S: ValidSrc<$name>>(&mut self, src: &S, freq: HertzU32) -> Result<(), ClockError>{
-                    let src_freq: HertzU32 = src.get_freq().into();
+                    let config = ClockConfig::divided(src.get_freq().into(), freq)?;
+                    self.apply_config(src, config);
+                    Ok(())
+                }
+            }
 
-                    let div = clock_divider(src_freq.to_Hz(), freq.to_Hz())?;
+            impl $name {
+                fn apply_config<S: ValidSrc<$name>>(&mut self, src: &S, config: ClockConfig) {
+                    let div = config.divider.get();
 
                     // If increasing divisor, set divisor before source. Otherwise set source
                     // before divisor. This avoids a momentary overspeed when e.g. switching
                     // to a faster source and increasing divisor to compensate.
-                    if div.get() > self.get_div() {
-                        self.set_div(div.get());
+                    if div > self.get_div() {
+                        self.set_div(div);
                     }
 
 
@@ -211,16 +217,9 @@ macro_rules! clock {
 
                     // Now that the source is configured, we can trust that the user-supplied
                     // divisor is a safe value.
-                    self.set_div(div.get());
+                    self.set_div(div);
 
-                    // Store the configured frequency
-                    use fugit::RateExtU32;
-                    self.frequency = fractional_div(src_freq.to_Hz(), div)
-                        .ok_or(ClockError::FrequencyTooHigh)?
-                        .get()
-                        .Hz();
-
-                    Ok(())
+                    self.frequency = config.frequency;
                 }
             }
         }
@@ -331,15 +330,21 @@ macro_rules! stoppable_clock {
 
                 #[doc = "Configure `" $name "`"]
                 fn configure_clock<S: ValidSrc<$name>>(&mut self, src: &S, freq: HertzU32) -> Result<(), ClockError>{
-                    let src_freq: HertzU32 = src.get_freq().into();
+                    let config = ClockConfig::divided(src.get_freq().into(), freq)?;
+                    self.apply_config(src, config);
+                    Ok(())
+                }
+            }
 
-                    let div = clock_divider(src_freq.to_Hz(), freq.to_Hz())?;
+            impl $name {
+                fn apply_config<S: ValidSrc<$name>>(&mut self, src: &S, config: ClockConfig) {
+                    let div = config.divider.get();
 
                     // If increasing divisor, set divisor before source. Otherwise set source
                     // before divisor. This avoids a momentary overspeed when e.g. switching
                     // to a faster source and increasing divisor to compensate.
-                    if div.get() > self.get_div() {
-                        self.set_div(div.get());
+                    if div > self.get_div() {
+                        self.set_div(div);
                     }
 
                     // If no glitchless mux, cleanly stop the clock to avoid glitches
@@ -367,16 +372,9 @@ macro_rules! stoppable_clock {
 
                     // Now that the source is configured, we can trust that the user-supplied
                     // divisor is a safe value.
-                    self.set_div(div.get());
+                    self.set_div(div);
 
-                    // Store the configured frequency
-                    use fugit::RateExtU32;
-                    self.frequency = fractional_div(src_freq.to_Hz(), div)
-                        .ok_or(ClockError::FrequencyTooHigh)?
-                        .get()
-                        .Hz();
-
-                    Ok(())
+                    self.frequency = config.frequency;
                 }
             }
         }
