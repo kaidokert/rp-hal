@@ -5,6 +5,7 @@
 use core::{
     convert::{Infallible, TryInto},
     marker::PhantomData,
+    num::NonZeroU32,
     ops::{Deref, Range, RangeInclusive},
 };
 
@@ -187,8 +188,9 @@ impl<D: PhaseLockedLoopDevice> PhaseLockedLoop<Disabled, D> {
         let refdiv = config.refdiv;
         let post_div1 = config.post_div1;
         let post_div2 = config.post_div2;
-        let frequency: HertzU32 =
-            (ref_freq_hz * u32::from(fbdiv)) / (u32::from(post_div1) * u32::from(post_div2));
+        let post_divider = NonZeroU32::new(u32::from(post_div1) * u32::from(post_div2))
+            .ok_or(Error::PostDivOutOfRage)?;
+        let frequency = ((ref_freq_hz.to_Hz() * u32::from(fbdiv)) / post_divider).Hz();
 
         Ok(PhaseLockedLoop {
             state: Disabled {
